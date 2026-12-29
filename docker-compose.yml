@@ -1,0 +1,57 @@
+# /opt/rag/docker-compose.yml — g2 (L4 24GB). Measured in notebook 26: ~20GB used.
+# The order is fixed: llm → rerank → rag-api. vLLM checks at startup that its share of the GPU is free.
+x-gpu: &gpu
+  deploy: {resources: {reservations: {devices: [{driver: nvidia, count: all, capabilities: [gpu]}]}}}
+x-vllm: &vllm
+  <<: *gpu
+  image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.36.0}
+  environment: {HF_HOME: /models}
+  volumes: ["models:/models"]
+  ipc: host
+  restart: unless-stopped
+  healthcheck: {test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"], interval: 15s, retries: 5, start_period: 900s}
+
+services:
+  llm:                                        # Gemma: answers, translation, actions, JSON, wizard, Regex AI
+    <<: *vllm
+    command: ["--model", "gaunernst/gemma-3-12b-it-qat-compressed-tensors", "--served-model-name", "gemma",
+              "--max-model-len", "8192", "--max-num-seqs", "8", "--gpu-memory-utilization", "0.55",
+              "--limit-mm-per-prompt", '{"image":0}', "--generation-config", "vllm"]
+
+  rerank:                                     # Qwen3-Reranker-4B FP8. Thresholds 0.2 / 0.35 were checked on an L4 only
+    <<: *vllm
+    command: ["--model", "Qwen/Qwen3-Reranker-4B", "--revision", "22e683669bc0f0bd69640a1354a6d0aebcfeede5",
+              "--served-model-name", "rerank", "--runner", "pooling",
+              "--hf-overrides", '{"architectures":["Qwen3ForSequenceClassification"],"classifier_from_token":["no","yes"],"is_original_qwen3_reranker":true}',
+              "--max-model-len", "2048", "--gpu-memory-utilization", "0.25", "--max-num-seqs", "64", "--quantization", "fp8"]
+    depends_on: {llm: {condition: service_healthy}}
+
+  rag-api:                                    # FastAPI + bge-m3 (~1.6GB)
+    <<: *gpu
+    image: ${RAG_API_IMAGE:-rag-api:local}
+    build: ./rag-api
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
+      LLM_URL: http://llm:8000
+      LLM_MODEL: gemma
+      RERANK_URL: http://rerank:8000
+      I18N_BASE: ${I18N_BASE:-https://api.grossman.bot/api}
+    volumes: ["models:/models", "rag-data:/data"]
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on: {llm: {condition: service_healthy}, rerank: {condition: service_healthy}}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8080/health', timeout=8)"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 600s
+
+  indexer:                                    # guide-indexer.zip, next to this file. docker compose run --rm indexer --queue
+    image: ${INDEXER_IMAGE:-guide-indexer}
+    build: .
+    environment: {DATABASE_URL: "${DATABASE_URL}"}
+    volumes: ["models:/models", "guide:/data"]
+    profiles: [indexer]
+
+volumes: {models: {}, rag-data: {}, guide: {}}
