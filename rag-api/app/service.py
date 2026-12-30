@@ -75,6 +75,16 @@ class Service:
                 self._log({"question": req["question"], "screen": req["screen"], "page_only": req["page_only"], "choice": req["choice"],
                            "error": f"{type(e).__name__}: {e}"[:500]}, g)
             raise
+        return self._done(g, res)
+
+    def wizard(self, state=None, answer=None, lang="en", scenario=None, record=False):
+        """The wizard without the chat: opens it (empty, or on the designer's scenario) or takes the next answer."""
+        g = self.guide
+        res = self.pipe.ask(g, wizard=state, answer=answer) if state is not None else self.pipe.open_wizard(g, lang, scenario, record)
+        res["steps"] = self.pipe.wizard.steps(g, res["wizard"]["state"])
+        return self._done(g, res)
+
+    def _done(self, g, res):
         w = res.get("wizard")
         row = {**res, "options": [o["chapter"] for o in res["options"]], "actions": [a["id"] for a in res["actions"]]}
         if w is not None:                         # which question the user reached — not the texts of the scenario

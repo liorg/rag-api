@@ -9,7 +9,9 @@ EXPECT_OPTS = [("text", "guideWizTypeText"), ("menu", "guideWizTypeMenu"), ("but
                ("sms_expect", "guideWizTypeSms"), ("mail_expect", "guideWizTypeMail"), ("agent_transfer", "guideWizTypeAgent")]
 PAIRS = {"text": [("input", "guideWizSendText"), ("card_sender", "guideWizSendCode")], "menu": [("menu_select", "guideWizSendMenu")],
          "buttons": [("button_select", "guideWizSendButton")], "sms_expect": [("sms_input", "guideWizSendSms")],
-         "mail_expect": [("mail_input", "guideWizSendMail")], "agent_transfer": [("agent_send_back", "guideWizSendAgent")]}
+         "mail_expect": [("mail_input", "guideWizSendMail")], "agent_transfer": [("agent_send_back", "guideWizSendAgent")],
+         "card_expect": [("card_sender", "guideWizSendCode")]}          # card_expect: only in a scenario that came from the designer
+LABELS = {**dict(EXPECT_OPTS), **{t: k for opts in PAIRS.values() for t, k in opts}}
 FAIL = {"skip": "guideWizFailSkip", "retry": "guideWizFailRetry", "stop": "guideWizFailStop"}
 MATCH = {"exact": "guideWizMatchExact", "contain": "guideWizMatchContain", "pattern": "guideWizMatchPattern", "any": "guideWizMatchAny"}
 KIND = {"human": "guideWizAgentHuman", "ai": "guideWizAgentAi", "unknown": "guideWizAgentUnknown"}
@@ -22,8 +24,17 @@ TEXTS = {"name": "guideWizName", "first_send": "guideWizFirstSend", "menu_value"
          "send_value": "guideWizSendValue", "agent_reply": "guideWizAgentReply"}
 
 
+class BadScenario(ValueError):
+    """The scenario that came from the designer cannot be read."""
+
+
 class BadState(ValueError):
     """The client sent back a state that this version did not produce."""
+
+
+def _picks(step, key):
+    """The items / buttons of a step that can be chosen: a step from the designer may still be half filled."""
+    return [i for i in step.get(key) or [] if isinstance(i, dict) and i.get("id") and i.get("name")]
 
 
 class WizardValues:
@@ -83,6 +94,49 @@ class Wizard:
         """A short command. Not a question, and (checked by the caller) not a full JSON request."""
         return "?" not in q and len(q.split()) <= self.max_words and any(p.search(q) for p in self.starts)
 
+    def open(self, g, lang="en", scenario=None, record=False):
+        """Starts without a typed command. scenario = the designer's JSON: the wizard goes on from its last step.
+        The steps that are there are never changed, only added to."""
+        sc = json.loads(json.dumps(scenario or {}))
+        cv = sc.setdefault("canvas", [])
+        if not isinstance(cv, list) or not all(isinstance(s, dict) and isinstance(s.get("type"), str) for s in cv):
+            raise BadScenario("canvas must be a list of steps, each with a type")
+        arrows = sc.get("arrowData")
+        if arrows is not None and not isinstance(arrows, dict):
+            raise BadScenario("arrowData must be an object")
+        if arrows:                                       # an arrow left from a deleted step must not land on a new one
+            sc["arrowData"] = {k: v for k, v in arrows.items() if str(k).isdigit() and int(k) < len(cv)}
+        name = str(sc.get("fileName") or "").strip()
+        if cv:
+            last = cv[-1]["type"]
+            Q = ([] if name else ["name"]) + ["send_kind" if g.rules.side.get(last, cv[-1].get("side")) == "expect" else "expect_type"]
+        else:
+            ev = sc.get("eventType")
+            Q = (["record"] if record else [] if name else ["name"])
+            if not record:
+                Q += ([] if ev in ("trigger", "scheduler") else ["event"]) + ([] if sc.get("interval") else ["interval"])
+                if ev in ("trigger", "scheduler"):
+                    Q.append("first_send" if ev == "scheduler" else "expect_type")
+            else:
+                sc = {"canvas": []}
+            sc.setdefault("eventType", "trigger")
+        st = {"v": 1, "lang": lang, "queue": Q, "sc": sc, "warn": [], "from": len(cv)}
+        return {"state": st, "question": self._question(g, st)}
+
+    def steps(self, g, st):
+        """What the scenario holds so far, for the window. n is the position in the canvas; new = added in this wizard."""
+        out = []
+        for n, s in enumerate(st["sc"]["canvas"]):
+            t = s["type"]
+            m = s.get("match")
+            v = next((x for x in (s.get("value"), s.get("header"), s.get("menuText"), s.get("buttonText"), m.get("format") if isinstance(m, dict) else None)
+                      if isinstance(x, str) and x.strip()), None)
+            key = LABELS.get(t)
+            out.append({"n": n, "side": g.rules.side.get(t, s.get("side")), "type": t, "key": key,
+                        "label": self.terms.text(key, st["lang"]) if key else g.rules.names.get(t, t),
+                        "text": v[:200] if v else None, "new": n >= st.get("from", 0)})
+        return out
+
     def step(self, g, state=None, answer=None, lang="en"):
         if state is None:
             st = {"v": 1, "lang": lang, "queue": ["record"], "sc": {"fileName": "", "eventType": "trigger", "canvas": []}, "warn": []}
@@ -104,6 +158,9 @@ class Wizard:
         def ask(kind, key, opts=()):
             return {"qid": q, "key": key, "text": T(key, L), "input": kind, "options": [{"id": i, "key": k, "text": T(k, L)} for i, k in opts]}
         raw = lambda items: [{"id": i["id"], "key": None, "text": i["name"]} for i in items]
+        pair = PAIRS.get((cur or last).get("type"))
+        if not cur and (last.get("type"), bool(_picks(last, "items" if last.get("type") == "menu" else "buttons"))) in (("menu", False), ("buttons", False)):
+            pair = None                                  # nothing to pick yet: answer with text
         if q in TEXTS:
             return ask("text", TEXTS[q])
         if q == "text_value":
@@ -141,11 +198,11 @@ class Wizard:
         if q == "send_pause":
             return ask("text", "guideWizSendPause", [("none", "guideWizNoPause")])
         if q == "send_kind":
-            return ask("choice", "guideWizSendKind", PAIRS.get((cur or last).get("type"), [("input", "guideWizSendText")]) + [("done", "guideWizDone")])
+            return ask("choice", "guideWizSendKind", (pair or [("input", "guideWizSendText")]) + [("done", "guideWizDone")])
         if q == "menu_pick":
-            return {**ask("choice", "guideWizMenuPick"), "options": raw(last.get("items", []))}
+            return {**ask("choice", "guideWizMenuPick"), "options": raw(_picks(last, "items"))}
         if q == "button_pick":
-            return {**ask("choice", "guideWizButtonPick"), "options": raw(last.get("buttons", []))}
+            return {**ask("choice", "guideWizButtonPick"), "options": raw(_picks(last, "buttons"))}
         raise KeyError(q)
 
     def _commit(self, g, st):
@@ -153,7 +210,10 @@ class Wizard:
         arrow = cur.pop("_arrow", None)
         if arrow:
             st["sc"].setdefault("arrowData", {})[str(len(cv))] = arrow
-        cv.append({"id": f"s{len(cv) + 1}", "side": g.rules.side[cur["type"]], **cur})
+        n, ids = len(cv) + 1, {s.get("id") for s in cv}
+        while f"s{n}" in ids:
+            n += 1
+        cv.append({"id": f"s{n}", "side": g.rules.side[cur["type"]], **cur})
 
     def _advance(self, g, st, a):
         before = json.loads(json.dumps(st))                 # a refused answer returns the state unchanged
@@ -257,7 +317,8 @@ class Wizard:
                 if not cur["ttl"]:
                     return again("guideWizBadTime")
         elif q == "send_kind":
-            self._commit(g, st)
+            if cur:                                      # none: the EXPECT step was already in the scenario
+                self._commit(g, st)
             if a == "done":
                 return self._finish(g, st)
             st["cur"] = {"type": a}
@@ -272,7 +333,7 @@ class Wizard:
             cur["value"] = a
         elif q in ("menu_pick", "button_pick"):
             lst, kid, ktx = ("items", "menuId", "menuText") if q == "menu_pick" else ("buttons", "buttonId", "buttonText")
-            it = next(i for i in sc["canvas"][-1][lst] if i["id"] == a)
+            it = next(i for i in _picks(sc["canvas"][-1], lst) if i["id"] == a)
             cur[kid], cur[ktx] = it["id"], it["name"]
         elif q == "send_pause":
             if a != "none":
@@ -303,13 +364,18 @@ class Wizard:
 
     def _finish(self, g, st):
         L, T = st["lang"], self.terms.text
-        sc = {k: v for k, v in st["sc"].items() if v not in ("", {}, None)}
+        had = st.get("from", 0)
+        sc = st["sc"] if had else {k: v for k, v in st["sc"].items() if v not in ("", {}, None)}
         err, warn = sj.validate(g.rules, sc)
+        if had:                                          # what was wrong before the wizard is a warning, not an error of the wizard
+            old = sj.validate(g.rules, {**sc, "canvas": sc["canvas"][:had], "arrowData": {}})[0]
+            warn, err = warn + [e for e in err if e in old], [e for e in err if e not in old]
+        apply = [{"id": "apply_json", "type": "apply", "key": "guideWizApply", "text": T("guideWizApply", L)}] if "from" in st else []
         name = re.sub(r"[^\w\- ]+", "", sc.get("fileName") or "scenario").strip().replace(" ", "_") or "scenario"
         key, msg = self.message("json_invalid" if err else "json_draft", L)
         return {"state": st, "done": True, "result": {
             "type": "json", "json": sc, "json_errors": err, "json_warnings": warn, "message_key": key, "message": msg,
             "todo": [{"key": k, "text": T(k, L)} for k in dict.fromkeys(st["warn"])],
             "todo_title": {"key": "guideWizFinishDesigner", "text": T("guideWizFinishDesigner", L)},
-            "actions": [{"id": "copy_json", "type": "clipboard", "key": "guideWizCopy", "text": T("guideWizCopy", L)},
+            "actions": apply + [{"id": "copy_json", "type": "clipboard", "key": "guideWizCopy", "text": T("guideWizCopy", L)},
                         {"id": "download_json", "type": "download", "filename": f"{name}.json", "key": "guideWizDownload", "text": T("guideWizDownload", L)}]}}

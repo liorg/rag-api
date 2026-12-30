@@ -14,11 +14,15 @@ from . import settings
 from .llm import LLMError
 from .models import RerankError
 from .service import Service
-from .wizard import BadState
+from .text import LANG_NAMES
+from .wizard import BadScenario, BadState
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 log = logging.getLogger("rag.http")
+
+
+MAX_SCENARIO = 500_000                            # characters of JSON; a code card can be long
 
 
 class AskRequest(BaseModel):
@@ -36,8 +40,30 @@ class AskRequest(BaseModel):
             raise ValueError("question is required")
         if isinstance(self.answer, str) and len(self.answer) > 4000:
             raise ValueError("answer is too long")
-        if self.wizard is not None and len(json.dumps(self.wizard)) > 200_000:
+        if self.wizard is not None and len(json.dumps(self.wizard)) > MAX_SCENARIO:
             raise ValueError("wizard state is too large")
+        return self
+
+
+class WizardRequest(BaseModel):
+    """Open: {lang, scenario?, record?}. Go on: {state, answer}."""
+    model_config = ConfigDict(extra="forbid")
+    state: dict[str, Any] | None = None           # wizard.state of the previous response
+    answer: str | int | None = None
+    lang: str = Field("en", max_length=5)         # the language of the UI
+    scenario: dict[str, Any] | None = None        # the JSON of the designer, as Export writes it
+    record: bool = False                          # offer to record a conversation first
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.state is not None and self.scenario is not None:
+            raise ValueError("send scenario only when the wizard opens, then state")
+        if isinstance(self.answer, str) and len(self.answer) > 4000:
+            raise ValueError("answer is too long")
+        if len(json.dumps(self.state or self.scenario or {})) > MAX_SCENARIO:
+            raise ValueError("the scenario is too large")
+        if self.lang not in LANG_NAMES:
+            self.lang = "en"
         return self
 
 
@@ -62,6 +88,8 @@ def _prepare(svc, body):
 def _problem(e):
     if isinstance(e, BadState):
         return 400, "wizard_state_invalid"
+    if isinstance(e, BadScenario):
+        return 422, "scenario_invalid"
     if isinstance(e, RerankError):
         return 503, "rerank_unavailable"
     if isinstance(e, LLMError):
@@ -112,6 +140,16 @@ def create_app(factory=Service):
                 yield f"event: {item[0]}\ndata: {json.dumps(item[1], ensure_ascii=False)}\n\n"
         return StreamingResponse(events(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    @app.post("/wizard")
+    def wizard(body: WizardRequest, request: Request):
+        """The scenario wizard, for a button. The body of /ask + steps: what the scenario holds so far."""
+        try:
+            return _svc(request).wizard(**body.model_dump())
+        except Exception as e:
+            code, detail = _problem(e)
+            log.log(logging.ERROR if code == 500 else logging.WARNING, "/wizard: %s", e, exc_info=code == 500)
+            raise HTTPException(code, detail)
 
     @app.post("/regex")
     def regex(body: RegexRequest, request: Request):

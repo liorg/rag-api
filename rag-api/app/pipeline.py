@@ -178,6 +178,21 @@ class Pipeline:
         if emit:
             emit("meta", {k: res[k] for k in ("type", "route", "language", "message", "message_key", "sources", "top1")})
 
+    def open_wizard(self, g, lang="en", scenario=None, record=False):
+        t0 = time.perf_counter()
+        res = self._blank("", lang)
+        w = self.wizard.open(g, lang, scenario, record)
+        res.update(type="wizard", route="wizard", wizard=w)
+        n = w["state"]["from"]
+        if n:
+            res.update(message_key="guideWizContinue", message=self.terms.text("guideWizContinue", lang).replace("{n}", str(n)), message_vars={"n": n})
+        return self._end(res, t0, {})
+
+    @staticmethod
+    def _blank(q, lang, screen=None, page_only=False, choice=None):
+        return {"question": q, "language": lang, "screen": screen, "page_only": bool(page_only), "choice": choice, "type": None,
+                "route": None, "answer": None, "message": None, "message_key": None, "options": [], "actions": [], "sources": [], "top1": None}
+
     def ask(self, g, question="", screen=None, page_only=False, choice=None, wizard=None, answer=None, emit=None):
         q, t0, marks = (question or "").strip(), time.perf_counter(), {}
         last = [t0]
@@ -186,8 +201,7 @@ class Pipeline:
             now = time.perf_counter()
             marks[name] = marks.get(name, 0) + round((now - last[0]) * 1000)
             last[0] = now
-        res = {"question": q, "language": detect_lang(q), "screen": screen, "page_only": bool(page_only), "choice": choice, "type": None,
-               "route": None, "answer": None, "message": None, "message_key": None, "options": [], "actions": [], "sources": [], "top1": None}
+        res = self._blank(q, detect_lang(q), screen, page_only, choice)
 
         if wizard is not None or (not choice and not page_only and self.wizard.is_request(q) and not self.json.is_request(q)):
             w = self.wizard.step(g, wizard, answer, res["language"])
