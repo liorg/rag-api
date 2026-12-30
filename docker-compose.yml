@@ -28,7 +28,7 @@ services:
 
   rag-api:                                    # FastAPI + bge-m3 (~1.6GB)
     <<: *gpu
-    image: ${RAG_API_IMAGE:-rag-api:local}
+    image: liorgr/rag-api:${TAG:-latest}
     build: ./rag-api
     environment:
       DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
@@ -50,7 +50,7 @@ services:
       start_period: 600s
 
   indexer:                                    # guide-indexer.zip, next to this file. docker compose run --rm indexer --queue
-    image: ${INDEXER_IMAGE:-guide-indexer}
+    image: liorgr/guide-indexer:${TAG:-latest}
     build: .
     environment: {DATABASE_URL: "${DATABASE_URL}"}
     volumes: ["models:/models", "guide:/data"]
