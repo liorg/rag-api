@@ -275,3 +275,94 @@ def test_compose_matches_config():
     rr = json.loads(settings.CONFIG_PATH.read_text(encoding="utf-8"))["models"]["rerank"]
     assert cmd[cmd.index("--revision") + 1] == rr["revision"] and cmd[cmd.index("--model") + 1] == rr["repo"]
     assert cmd[cmd.index("--quantization") + 1] == rr["quantization"]
+
+
+def wiz(c, **k):
+    r = c.post("/wizard", json=k)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def walk(c, r, answers):
+    for qid, a in answers:
+        assert r["wizard"]["question"]["qid"] == qid, r["wizard"]["question"]
+        r = wiz(c, state=r["wizard"]["state"], answer=a)
+    return r
+
+
+def guide_scenario():
+    """The complete example of chapter 05."""
+    return next(s for s in map(json.loads, re.findall(r"```json\n(.*?)```", (GUIDE / "05-scenarios.md").read_text(encoding="utf-8"), re.S)) if s.get("fileName") == "Billing menu")
+
+
+def test_wizard_from_table(env):
+    r = wiz(env, lang="he")
+    assert r["type"] == "wizard" and r["language"] == "he" and r["wizard"]["question"]["qid"] == "name" and r["steps"] == []
+    assert wiz(env, record=True)["wizard"]["question"]["qid"] == "record" and wiz(env, lang="xx")["language"] == "en"
+    r = walk(env, r, [("name", "חדש"), ("event", "trigger"), ("interval", "default"), ("expect_type", "text"), ("text_match", "contain"), ("text_value", "שלום"),
+                      ("advanced", "no"), ("send_kind", "input")])
+    assert [(s["type"], s["text"], s["new"]) for s in r["steps"]] == [("text", "שלום", True)]
+    r = walk(env, r, [("send_value", "היי"), ("send_pause", "none"), ("expect_type", "done")])
+    assert r["type"] == "json" and r["json"]["fileName"] == "חדש" and not r["json_errors"] and r["actions"][0]["id"] == "apply_json"
+    assert all(x["question"] == "(wizard)" and "שלום" not in json.dumps(x, ensure_ascii=False) for x in env.logged)
+
+
+def test_wizard_from_designer(env):
+    sc = guide_scenario()
+    r = wiz(env, scenario=sc, lang="he")
+    assert r["wizard"]["question"]["qid"] == "expect_type" and r["message_vars"] == {"n": 4} and "4" in r["message"]          # last step is SEND
+    assert [s["text"] for s in r["steps"]] == ["Main menu", "Billing", "order number", "12345"] and not any(s["new"] for s in r["steps"])
+    done = walk(env, r, [("expect_type", "done")])
+    assert done["json"] == sc                                                             # nothing added = nothing changed
+    r = walk(env, r, [("expect_type", "menu"), ("menu_value", "More?"), ("menu_items", "Yes, No"), ("advanced", "no"), ("send_kind", "menu_select"),
+                      ("menu_pick", "no"), ("send_pause", "5s"), ("expect_type", "done")])
+    j = r["json"]
+    assert j["canvas"][:4] == sc["canvas"] and [s["type"] for s in j["canvas"][4:]] == ["menu", "menu_select"] and not r["json_errors"]
+    assert j["arrowData"] == {**sc["arrowData"], "5": {"type": "time", "mins": 0, "secs": 5}} and j["metadata"] == sc["metadata"]
+
+
+def test_wizard_after_expect(env):
+    sc = guide_scenario()
+    sc["canvas"] = sc["canvas"][:1]                                                       # ends with a menu; arrow 2 has no step any more
+    r = wiz(env, scenario=sc)
+    assert [o["id"] for o in r["wizard"]["question"]["options"]] == ["menu_select", "done"]
+    r = walk(env, r, [("send_kind", "menu_select"), ("menu_pick", "support"), ("send_pause", "none"), ("expect_type", "done")])
+    assert r["json"]["canvas"][1]["menuText"] == "Support" and r["json"]["arrowData"] == {} and not r["json_errors"]
+    half = {"fileName": "x", "eventType": "trigger", "canvas": [{"id": "s2", "side": "expect", "type": "menu", "value": "Hi", "items": [{"id": "", "name": ""}]}]}
+    r = wiz(env, scenario=half)                                                           # half filled: nothing to pick
+    assert [o["id"] for o in r["wizard"]["question"]["options"]] == ["input", "done"]
+    r = walk(env, r, [("send_kind", "input"), ("send_value", "1"), ("send_pause", "none"), ("expect_type", "text"), ("text_match", "any"), ("text_value", "x"),
+                      ("advanced", "no"), ("send_kind", "done")])
+    ids = [s["id"] for s in r["json"]["canvas"]]
+    assert len(set(ids)) == 3 and r["json"]["canvas"][0] == half["canvas"][0]
+    code = {"fileName": "x", "canvas": [{"id": "1", "side": "expect", "type": "card_expect", "code": "return true"}]}
+    r = wiz(env, scenario=code)
+    assert r["wizard"]["question"]["options"][0]["id"] == "card_sender" and r["steps"][0]["key"] is None
+
+
+def test_wizard_empty_design_and_bad_input(env):
+    q = lambda sc: wiz(env, scenario=sc)["wizard"]["question"]["qid"]
+    assert q({"fileName": "A", "eventType": "trigger", "interval": {"mins": 3, "secs": 0}, "canvas": []}) == "expect_type"
+    assert q({"fileName": "A", "eventType": "scheduler", "interval": {"mins": 3, "secs": 0}, "canvas": []}) == "first_send"
+    assert q({"canvas": []}) == "name"
+    old = {"fileName": "A", "eventType": "trigger", "canvas": [{"id": "1", "side": "expect", "type": "text"}]}                 # already missing value
+    r = walk(env, wiz(env, scenario=old), [("send_kind", "done")])
+    assert not r["json_errors"] and any("missing" in w for w in r["json_warnings"])
+    for sc in ({"canvas": "x"}, {"canvas": [1]}, {"canvas": [{"id": "1"}]}, {"canvas": [], "arrowData": []}):
+        assert env.post("/wizard", json={"scenario": sc}).status_code == 422
+    assert env.post("/wizard", json={"state": {"v": 1}, "answer": "x"}).status_code == 400
+    assert env.post("/wizard", json={"state": {"v": 1}, "scenario": {}}).status_code == 422
+
+
+def test_bench_rerank():
+    from app.bench_rerank import run
+
+    class Slow:
+        calls = 0
+
+        def score(self, q, docs):
+            Slow.calls += 1
+            assert len(docs) == 24
+            time.sleep(0.01)
+    r = run(Slow(), [str(i) for i in range(50)], levels=(1, 4), rounds=2)
+    assert set(r) == {1, 4} and all(0.01 <= med <= top for med, top in r.values()) and Slow.calls == 2 * (1 + 2 + 8)
