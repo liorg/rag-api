@@ -327,5 +327,13 @@
   "guideWizDownload": {
     "en": "Download .json",
     "he": "הורד ‎.json"
+  },
+  "guideWizContinue": {
+    "en": "The scenario has {n} steps. We go on from the last one.",
+    "he": "יש בתרחיש {n} צעדים. ממשיכים מהאחרון."
+  },
+  "guideWizApply": {
+    "en": "Put it in the designer",
+    "he": "העבר לעורך"
   }
 }
