@@ -1,0 +1,35 @@
+# ב-repo של המדריך:  .github/workflows/guide-push.yml
+# בכל push ל-main: (1) מוודא ש-records.json / index.json / operations.json עדכניים, (2) רושם את ה-push בתור ב-Supabase.
+# ה-indexer ב-VM לוקח משם כשהוא דלוק (cron כל 15 דק' + בעלייה). ה-VM כבוי? ה-push מחכה בטבלה.
+# Secret אחד: GUIDE_PUSH_DB_URL = postgresql://guide_push.<project-ref>:<pw>@aws-0-<region>.pooler.supabase.com:5432/postgres
+#   (המשתמש guide_push יכול רק להכניס שורה לטבלה הזו — sql/002_guide_pushes.sql)
+name: guide push → indexer queue
+on:
+  push:
+    branches: [main]
+jobs:
+  queue:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - name: index files are up to date
+        run: |
+          pip install -q pyyaml
+          python _build_index.py
+          if ! git diff --quiet -- index.json records.json operations.json; then
+            echo "::error::index.json / records.json / operations.json לא עדכניים — הרץ python _build_index.py ועשה commit"
+            git diff --stat -- index.json records.json operations.json
+            exit 1
+          fi
+      - name: record the push
+        env:
+          DB: ${{ secrets.GUIDE_PUSH_DB_URL }}
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref_name }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          sudo apt-get install -y -q postgresql-client >/dev/null
+          echo "insert into rag.guide_pushes(commit, ref, pushed_by) values (:'sha', :'ref', :'actor');" \
+            | psql "$DB" -v ON_ERROR_STOP=1 -v sha="$SHA" -v ref="$REF" -v actor="$ACTOR"
