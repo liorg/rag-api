@@ -37,7 +37,9 @@ services:
       RERANK_URL: http://rerank:8000
       I18N_BASE: ${I18N_BASE:-https://api.grossman.bot/api}
     volumes: ["models:/models", "rag-data:/data"]
-    ports: ["127.0.0.1:8080:8080"]
+    ports:                                    # the only open port: this machine + the internal network
+      - "127.0.0.1:8080:8080"
+      - "${RAG_BIND_IP:?set RAG_BIND_IP in .env - the internal IP of this machine}:8080:8080"
     depends_on: {llm: {condition: service_healthy}, rerank: {condition: service_healthy}}
     restart: unless-stopped
     healthcheck:
