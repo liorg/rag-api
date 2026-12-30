@@ -11,8 +11,16 @@
 
 `qwen-api` הוסר.
 
+## גרסה ל־VM דרך git
+
+`git push` ל־main → GitHub Actions: בדיקות ובניית `liorgr/rag-api` ו־`liorgr/guide-indexer` → ב־VM: `./update.sh` (מושך את ה־images של אותו commit ומעלה). השרת לא בונה כלום. חזרה לגרסה קודמת: `TAG=sha-…` ב־`.env` ואז `sudo docker compose up -d rag-api`.
+
+- ה־repo פרטי, וכולל גם את הקבצים של `guide-indexer.zip` בתיקייה הראשית.
+- Secrets ב־GitHub: `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`. ה־`.env` נשאר רק ב־VM.
+
 ## התקנה (g2, ‏`/opt/rag`)
 
+0. **דיסק (פעם אחת, מכונה חדשה):** `sudo bash prepare_disk.sh /dev/nvme0n2`. מפרמט את דיסק הנתונים הריק, מחבר אותו ל־`/data` ומעביר אליו את האחסון של Docker (images, מודלים).
 1. **Supabase:** `sql/003_guide_questions.sql` (אחרי `001`, `002`).
 2. **ההגדרות:** להעתיק מה־Pod את `runs/26_prod_final/rag_api_config.json` ל־`rag-api/config/`. הקובץ שבתיקייה שוחזר מתאי המחברת.
 3. **i18n:** `features/regex-ai.json` ו־`features/guide-wizard-ui.json` ל־repo של התרגומים, ולהמתין ל־Action. בלי זה השומר של Regex AI חלקי (אזהרה בלוג).
