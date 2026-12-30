@@ -29,6 +29,8 @@ create table if not exists rag.guide_questions (
 create index if not exists guide_questions_asked_idx on rag.guide_questions(asked_at desc);
 
 alter table rag.guide_questions enable row level security;
+drop policy if exists rag_service_all on rag.guide_questions;
+create policy rag_service_all on rag.guide_questions for all to rag_service using (true) with check (true);
 grant select, insert on rag.guide_questions to rag_service;
 grant usage on sequence rag.guide_questions_id_seq to rag_service;
 
