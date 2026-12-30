@@ -1,0 +1,5 @@
+# ב-VM:  sudo crontab -e   (להחליף את /home/USER/rag-api בנתיב האמיתי: cd ~/rag-api && pwd)
+# כל 15 דק' — מטפל ב-push שממתין (אין? יוצא מיד, "no pending push")
+*/15 * * * * cd /home/USER/rag-api && docker compose run --rm indexer --queue >> /var/log/guide-indexer.log 2>&1
+# בעליית המכונה — push-ים שהגיעו כשהיא הייתה כבויה
+@reboot sleep 120 && cd /home/USER/rag-api && docker compose run --rm indexer --queue >> /var/log/guide-indexer.log 2>&1
