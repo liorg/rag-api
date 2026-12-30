@@ -1,4 +1,5 @@
 # push to main → tests → images on Docker Hub: liorgr/rag-api and liorgr/guide-indexer, tags sha-<7> + latest.
+# An image is built only when its own folder changed. Otherwise the existing image just gets the new tag (seconds).
 # Secrets: DOCKERHUB_USERNAME, DOCKERHUB_TOKEN. The VM only pulls (update.sh).
 name: build
 on:
@@ -25,18 +26,37 @@ jobs:
       matrix:
         include:
           - {name: rag-api, context: ./rag-api}
-          - {name: guide-indexer, context: .}
+          - {name: guide-indexer, context: ./guide-indexer}
     steps:
       - uses: actions/checkout@v4
-      - name: free disk (torch with CUDA is several GB)
-        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+        with: {fetch-depth: 0}
       - run: echo "TAG=sha-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: reuse the image if its folder did not change
+        id: reuse
+        env: {IMAGE: "liorgr/${{ matrix.name }}", DIR: "${{ matrix.name }}"}
+        run: |
+          tree=$(git rev-parse "HEAD:$DIR")
+          for c in $(git log --format=%H -n 30); do
+            [ "$(git rev-parse -q --verify "$c:$DIR" || true)" = "$tree" ] || continue
+            if docker buildx imagetools inspect "$IMAGE:sha-${c::7}" >/dev/null 2>&1; then
+              if [ "sha-${c::7}" != "$TAG" ]; then
+                docker buildx imagetools create -t "$IMAGE:$TAG" -t "$IMAGE:latest" "$IMAGE:sha-${c::7}"
+              fi
+              echo "same folder as ${c::7} - image reused, no build"
+              echo "hit=true" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          done
+          echo "$DIR changed - building"
+      - name: free disk (torch with CUDA is several GB)
+        if: steps.reuse.outputs.hit != 'true'
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
       - uses: docker/build-push-action@v6
+        if: steps.reuse.outputs.hit != 'true'
         with:
           context: ${{ matrix.context }}
           push: true
