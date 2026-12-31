@@ -98,7 +98,7 @@ df -h / /data                                       # מקום בדיסק
 
 ## 6. הדלקה וכיבוי של ה־AI (flags)
 
-ב־Supabase ← SQL Editor. נכנס לתוקף מיד, בלי restart. מי שהמסך כבר פתוח אצלו יראה את השינוי אחרי ריענון.
+ב־Supabase ← SQL Editor. נכנס לתוקף מיד, בלי restart. במסכים פתוחים הכפתור מתעדכן תוך דקה.
 
 ```sql
 select key, value from bot_config where key like 'ai.%' order by key;     -- המצב עכשיו
