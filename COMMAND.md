@@ -94,21 +94,86 @@ nvidia-smi                                          # זיכרון GPU, תקין
 df -h / /data                                       # מקום בדיסק
 ```
 
-לא לכבות את ה־VM עצמו בלי צורך: אם אין GPU פנוי באזור, הוא לא יעלה שוב. ראו `vm-setup-runbook.md`.
+לסגירה של ה־VM עצמו: סעיף 7.
 
-## 6. הפעלה וכיבוי של ה־AI ב־UI
+## 6. הדלקה וכיבוי של ה־AI (flags)
 
-ב־Supabase ← SQL Editor:
+ב־Supabase ← SQL Editor. נכנס לתוקף מיד, בלי restart. מי שהמסך כבר פתוח אצלו יראה את השינוי אחרי ריענון.
 
 ```sql
-select key, value from bot_config where key like 'ai.%';
+select key, value from bot_config where key like 'ai.%' order by key;     -- המצב עכשיו
 
-update bot_config set value = 'active'   where key = 'ai.status';      -- המתג הראשי. כיבוי: inactive
-update bot_config set value = 'on'       where key = 'ai.assistant';   -- העוזר. כיבוי: off
-update bot_config set value = 'on'       where key = 'ai.regex';       -- Regex. כיבוי: off
+update bot_config set value = 'inactive' where key = 'ai.status';         -- לכבות את כל ה־AI
+update bot_config set value = 'active'   where key = 'ai.status';         -- להדליק
 ```
 
-## 7. בדיקה מ־`michal`
+`ai.status` הוא המתג הראשי: `inactive` מכבה הכול. כדי לכבות רק חלק אחד:
+
+```sql
+update bot_config set value = 'off' where key = 'ai.assistant';           -- העוזר. הדלקה: on
+update bot_config set value = 'off' where key = 'ai.regex';               -- Regex. הדלקה: on
+```
+
+## 7. סגירה ופתיחה של ה־VM
+
+### סגירה
+
+**1. קודם ה־flag,** כדי שהמשתמשים יראו AI כבוי ולא שגיאות. ב־Supabase:
+
+```sql
+update bot_config set value = 'inactive' where key = 'ai.status';
+```
+
+**2. מוודאים שאין אינדוקס באמצע.** על ה־VM, צריך להופיע `inactive`:
+
+```bash
+systemctl is-active guide-indexer
+```
+
+**3. סוגרים.** ב־Cloud Shell:
+
+```bash
+gcloud compute instances stop scenariobot-ai-prod --zone=us-central1-c
+gcloud compute instances describe scenariobot-ai-prod --zone=us-central1-c --format='value(status)'   # TERMINATED
+```
+
+- **אין הבטחה שהמכונה תעלה שוב מיד:** אם אין L4 פנוי באזור, מחכים. לא סוגרים לפני זמן שבו חייבים את ה־AI.
+- מכונה סגורה לא מחויבת על GPU, אבל כן על הדיסקים.
+- אין צורך ב־`docker compose stop` לפני הסגירה. מי שעוצר כך, השירותים לא יעלו לבד בפתיחה.
+
+### פתיחה
+
+**1. ב־Cloud Shell.** מנסה שוב כל דקה עד שיש L4. עוצרים עם Ctrl+C, למשל אם מופיעה שגיאת הרשאה או מכסה:
+
+```bash
+until gcloud compute instances start scenariobot-ai-prod --zone=us-central1-c; do
+  echo "$(date +%T) מנסה שוב בעוד דקה"; sleep 60
+done
+```
+
+**2. על ה־VM, מחכים שהמודלים ייטענו** (כמה דקות):
+
+```bash
+until curl -sf localhost:8080/health; do echo "$(date +%T) עוד לא מוכן"; sleep 15; done; echo
+```
+
+אם אחרי 15 דקות עוד לא מוכן, מעלים מחדש לפי הסדר (המודלים נשארים בדיסק):
+
+```bash
+cd ~/rag-api
+sudo docker compose down
+sudo docker compose up -d llm rerank rag-api
+```
+
+**3. רק אחרי `"ok":true`, מדליקים.** ב־Supabase:
+
+```sql
+update bot_config set value = 'active' where key = 'ai.status';
+```
+
+אם הריצה הלילית הוחמצה, היא רצה לבד בפתיחה. ה־IP הפנימי לא משתנה.
+
+## 8. בדיקה מ־`michal`
 
 מוודא שה־backend מגיע ל־AI. הכתובת היא ה־IP הפנימי של ה־VM; אם הוחלף, `RAG_API_URL` ב־`/opt/scenario-stack/.env`:
 
@@ -124,7 +189,7 @@ curl -s --max-time 10 http://10.128.0.50:8080/health; echo
 | `another indexer is running` | ריצה אחרת באמצע. מחכים ומנסים שוב |
 | `FAIL: indexed … did not load it` | מסתכלים ב־`refresh_error`. בדרך כלל כותרת ששונתה בפרק 05 או 06. התשובות ממשיכות מהמדריך הקודם |
 | `/health` לא עונה | `sudo docker compose ps`, ואז הלוג של השירות שלא `healthy` |
-| כפתור ה־AI אפור | סעיף 6, ואז סעיף 7 |
+| כפתור ה־AI אפור | סעיף 6, ואז סעיף 8 |
 | `EAUTHQUERY user not found` | ב־Supabase: ‏`alter role rag_service with login;` |
 
 ה־`.env` מכיל את סיסמת ה־DB: לא מעלים ל־git ולא מדביקים בצ'אט.
